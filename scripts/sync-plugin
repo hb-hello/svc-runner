@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Copy the Noctalia plugin (noctalia/) into a community-plugins checkout as
+# svc-runner/, ready to commit and open a PR there. Files removed here are
+# removed there too.
+#
+#   scripts/sync-plugin [COMMUNITY_PLUGINS_DIR]   (default: ~/devel/noctalia)
+set -euo pipefail
+
+src="$(cd "$(dirname "$0")/.." && pwd)/noctalia"
+repo="${1:-$HOME/devel/noctalia}"
+dest="$repo/svc-runner"
+
+if [ ! -f "$repo/catalog.toml" ]; then
+  echo "sync-plugin: $repo doesn't look like a community-plugins checkout" >&2
+  exit 1
+fi
+if [ ! -f "$src/thumbnail.webp" ]; then
+  echo "sync-plugin: warning: noctalia/thumbnail.webp is missing; CI requires one" >&2
+fi
+
+mkdir -p "$dest"
+rsync -a --delete "$src/" "$dest/"
+echo "synced $src -> $dest"
+git -C "$repo" status --short -- svc-runner
