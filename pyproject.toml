@@ -3,6 +3,8 @@ name = "svc-runner"
 version = "0.1.0"
 description = "Start/stop named commands as transient systemd user units"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"  # tomllib
 dependencies = []
 
@@ -10,5 +12,5 @@ dependencies = []
 svc = "svc_runner.cli:main"
 
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"

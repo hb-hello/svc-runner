@@ -18,6 +18,7 @@
           build-system = [ pkgs.python3Packages.setuptools ];
           meta = {
             description = "Start/stop named commands as transient systemd user units";
+            license = pkgs.lib.licenses.mit;
             mainProgram = "svc";
             platforms = pkgs.lib.platforms.linux;
           };
