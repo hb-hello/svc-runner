@@ -140,8 +140,13 @@ def cmd_add(args) -> int:
     # exactly as typed, so quote them back into a shell string.
     cmd = args.cmd[0] if len(args.cmd) == 1 else shlex.join(args.cmd)
     workdir = Path(args.dir).expanduser().resolve() if args.dir else Path.cwd()
-    svc, replaced = config.add(args.name, cmd, workdir, force=args.force)
+    svc, replaced = config.add(
+        args.name, cmd, workdir, pre=args.pre, post=args.post, force=args.force
+    )
     print(f"{svc.name}: {'replaced' if replaced else 'added'}  ({svc.dir}: {svc.cmd})")
+    for label, cmds in (("pre", svc.pre), ("post", svc.post)):
+        for c in cmds:
+            print(f"  {label}: {c}")
     return 0
 
 
@@ -156,10 +161,18 @@ def cmd_rm(args) -> int:
 
 def cmd_edit(args) -> int:
     path = config.ensure_exists()
+    before = config.raw_config()
     editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or "nvim"
     subprocess.run([*shlex.split(editor), str(path)])
     config.load()  # report mistakes now rather than at the next start
+    config.notify_changes(before, config.raw_config())
     return 0
+
+
+def cmd_mcp(args) -> int:
+    from . import mcp_server
+
+    return mcp_server.serve()
 
 
 def cmd_names(args) -> int:
@@ -215,7 +228,12 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("name", metavar="NAME")
     s.add_argument("cmd", nargs="+", metavar="CMD", help="command; quote it, or put it after --")
     s.add_argument("-d", "--dir", help="working directory (default: current dir)")
-    s.add_argument("-f", "--force", action="store_true", help="replace an existing service")
+    s.add_argument("--pre", action="append", default=[], metavar="CMD",
+                   help="run before CMD; if it fails, CMD doesn't start (repeatable)")
+    s.add_argument("--post", action="append", default=[], metavar="CMD",
+                   help="run after CMD ends, however it ends (repeatable)")
+    s.add_argument("-f", "--force", action="store_true",
+                   help="replace an existing service (its old pre/post are dropped)")
     s.set_defaults(func=cmd_add)
 
     s = sub.add_parser("rm", help="remove services from the config")
@@ -227,6 +245,9 @@ def parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("names", help="print service names (for completion/scripts)")
     s.set_defaults(func=cmd_names)
+
+    s = sub.add_parser("mcp", help="run an MCP server on stdin/stdout, for AI agents")
+    s.set_defaults(func=cmd_mcp)
     return p
 
 

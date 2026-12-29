@@ -5,16 +5,19 @@ is the only state: nothing is recorded here, so what systemd reports is the
 truth, and stopping a unit kills its whole process tree.
 """
 
+import os
 import shutil
 import subprocess
 import time
 from dataclasses import dataclass, field
 
-from .config import Service
+from . import hooks
+from .config import Service, hooks_dir
 
 SLICE = "svcrunner.slice"
 PREFIX = "svcrunner-"
 STOP_TIMEOUT = 15  # seconds between SIGTERM and SIGKILL
+START_TIMEOUT = 300  # seconds `pre` commands get before the start is failed
 STARTUP_GRACE = 1.0  # seconds to wait before checking a start actually took
 
 
@@ -27,6 +30,8 @@ class Status:
     uptime: str
     dir: str | None  # None when running but no longer in the config
     cmd: str | None
+    pre: list[str]
+    post: list[str]
     in_config: bool
 
 
@@ -62,6 +67,8 @@ def statuses(services: dict[str, Service]) -> list[Status]:
                 uptime=_uptime(p),
                 dir=svc.dir if svc else None,
                 cmd=svc.cmd if svc else None,
+                pre=list(svc.pre) if svc else [],
+                post=list(svc.post) if svc else [],
                 in_config=svc is not None,
             )
         )
@@ -69,8 +76,10 @@ def statuses(services: dict[str, Service]) -> list[Status]:
 
 
 def start(services: list[Service]) -> list[Outcome]:
+    """Start services. This blocks while their `pre` commands run, since
+    systemd only counts the start as done once those have exited."""
     props = _show([s.name for s in services])
-    bash = shutil.which("bash") or "/bin/sh"
+    bash = _bash()
     outcomes, launched = [], []
     for svc in services:
         if _is_running(props.get(svc.name, {})):
@@ -80,6 +89,16 @@ def start(services: list[Service]) -> list[Outcome]:
             outcomes.append(Outcome(svc.name, False, f"dir {svc.workdir} doesn't exist"))
             continue
         _systemctl("reset-failed", unit(svc.name))  # a failed unit blocks reusing the name
+        hooks.stop_marker(svc.name).unlink(missing_ok=True)  # stale from an earlier stop
+        on_change = [hooks.unit_argv(hooks_dir(), svc.name, p, bash) for p in ("started", "stop")]
+        unit_props = [f"--property=ExecStartPre={_exec_line(bash, c)}" for c in svc.pre]
+        unit_props += [f"--property=ExecStopPost={_exec_line(bash, c)}" for c in svc.post]
+        # After the service's own post, so cleanup is done when hooks hear of it.
+        # "-": a failing hook never marks the service failed.
+        unit_props += [
+            f"--property=ExecStartPost=-{_exec_argv(on_change[0])}",
+            f"--property=ExecStopPost=-{_exec_argv(on_change[1])}",
+        ]
         r = subprocess.run(
             [
                 "systemd-run", "--user", "--quiet",
@@ -88,14 +107,24 @@ def start(services: list[Service]) -> list[Outcome]:
                 f"--description=svc-runner: {svc.name}",
                 f"--working-directory={svc.workdir}",
                 "--setenv=PYTHONUNBUFFERED=1",
+                f"--property=TimeoutStartSec={START_TIMEOUT}",
                 f"--property=TimeoutStopSec={STOP_TIMEOUT}",
+                *unit_props,
+                # Leave $VAR / $$ for bash; systemd would otherwise expand them first.
+                "--expand-environment=no",
                 "--", bash, "-c", svc.cmd,
             ],
             text=True,
             capture_output=True,
         )
         if r.returncode:
-            outcomes.append(Outcome(svc.name, False, f"systemd-run failed: {r.stderr.strip()}"))
+            p = _show([svc.name]).get(svc.name, {})
+            if p.get("ActiveState") == "failed":  # e.g. a `pre` command failed
+                outcomes.append(
+                    Outcome(svc.name, False, f"failed to start, {_label(p)}", recent_logs(svc.name))
+                )
+            else:
+                outcomes.append(Outcome(svc.name, False, f"systemd-run failed: {r.stderr.strip()}"))
         else:
             launched.append(svc.name)
 
@@ -121,13 +150,22 @@ def stop(names: list[str]) -> list[Outcome]:
         p = props.get(n, {})
         if p.get("ActiveState") == "failed":
             _systemctl("reset-failed", unit(n))
+            hooks.run(hooks_dir(), "stopped", n)  # failed -> stopped, no unit hook sees it
             outcomes.append(Outcome(n, True, f"cleared {_label(p)}"))
             continue
         if not _is_running(p) and p.get("ActiveState") != "deactivating":
             outcomes.append(Outcome(n, True, "not running"))
             continue
-        r = _systemctl("stop", unit(n))
-        _systemctl("reset-failed", unit(n))  # killed services can end up "failed"
+        marker = hooks.stop_marker(n)  # the unit's stop hook reports "stopped"
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.touch()
+        r = _systemctl("stop", unit(n))  # returns once ExecStopPost has run
+        marker.unlink(missing_ok=True)  # the hook removes it; this covers old units
+        # Killed services can end up "failed" (e.g. exit 143, stop timeout).
+        # Clearing that changes what frontends show, so tell the hooks again.
+        if _show([n]).get(n, {}).get("ActiveState") == "failed":
+            _systemctl("reset-failed", unit(n))
+            hooks.run(hooks_dir(), "stopped", n)
         if r.returncode:
             outcomes.append(Outcome(n, False, r.stderr.strip()))
         else:
@@ -165,6 +203,33 @@ def status_argv(name: str) -> list[str]:
 
 
 # ---------------------------------------------------------------- internals
+
+
+def _bash() -> str:
+    # A stable path rather than whatever `bash` the caller's PATH has (a
+    # devshell's store path could be garbage-collected under a running unit).
+    for p in ("/run/current-system/sw/bin/bash", shutil.which("bash")):
+        if p and os.access(p, os.X_OK):
+            return p
+    return "/bin/sh"
+
+
+def _exec_line(bash: str, cmd: str) -> str:
+    """A systemd Exec*= value running `cmd` with bash -c. The ":" prefix
+    turns off systemd's own $VAR expansion, so bash sees `cmd` verbatim;
+    the quoting is systemd's (C-style escapes inside double quotes)."""
+    return _exec_argv([bash, "-c", cmd])
+
+
+def _exec_argv(argv: list[str]) -> str:
+    """A systemd Exec*= value running argv as-is: each word double-quoted
+    with systemd's C-style escapes, and ":" so systemd doesn't expand $VARs."""
+    words = [_systemd_quote(w) for w in argv]
+    return ":" + " ".join(words)
+
+
+def _systemd_quote(s: str) -> str:
+    return '"' + s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
 
 
 def _systemctl(*args: str) -> subprocess.CompletedProcess:

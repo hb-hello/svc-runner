@@ -3,6 +3,8 @@
     [api]
     dir = "~/devel/api"            # optional, defaults to ~
     cmd = "direnv exec . uv run api"
+    pre = "podman start api-db"    # optional, string or list: before cmd
+    post = "podman stop api-db"    # optional, string or list: after it ends
 
 Default location ~/.config/svc-runner/services.toml, override with
 $SVC_RUNNER_CONFIG. Edits are made to the text (so comments survive) and are
@@ -12,9 +14,11 @@ only written if the result parses back to exactly what was intended.
 import os
 import re
 import tomllib
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import hooks
 from .common import NAME_RE, SvcError, check_name
 
 HEADER = """\
@@ -23,8 +27,11 @@ HEADER = """\
 #   [name]
 #   dir = "~/path/to/project"   # optional, defaults to ~
 #   cmd = "direnv exec . uv run app"
+#   pre = "podman start app-db"  # optional: runs first; if it fails, cmd doesn't start
+#   post = "podman stop app-db"  # optional: runs after cmd ends, however it ends
 #
-# `cmd` runs with bash in `dir`. Manage with `svc add`, `svc rm`, `svc edit`.
+# Commands run with bash in `dir`; pre/post can also be lists, run in order.
+# Manage with `svc add`, `svc rm`, `svc edit`.
 """
 
 
@@ -33,6 +40,8 @@ class Service:
     name: str
     cmd: str
     dir: str = "~"
+    pre: tuple[str, ...] = ()  # systemd ExecStartPre: before cmd, failure aborts the start
+    post: tuple[str, ...] = ()  # systemd ExecStopPost: after cmd ends, however it ends
 
     @property
     def workdir(self) -> Path:
@@ -47,18 +56,49 @@ def path() -> Path:
     return Path(base).expanduser() / "svc-runner" / "services.toml"
 
 
+def hooks_dir() -> Path:
+    """The on-change hooks folder, next to the config file."""
+    return path().parent / "on-change.d"
+
+
+def raw_config() -> dict:
+    """The config as parsed TOML, or {} when it's missing or doesn't parse.
+    For comparing before and after an edit."""
+    try:
+        return _read()[1]
+    except SvcError:
+        return {}
+
+
+def notify_changes(before: dict, after: dict) -> None:
+    """Run the hooks with "config" for every service whose entry changed."""
+    for name in sorted(before.keys() | after.keys()):
+        if before.get(name) != after.get(name):
+            hooks.run(hooks_dir(), "config", name)
+
+
 def load() -> dict[str, Service]:
     _, raw = _read()
     return {name: _parse(name, spec) for name, spec in raw.items()}
 
 
-def add(name: str, cmd: str, workdir: Path, force: bool = False) -> tuple[Service, bool]:
+def add(
+    name: str,
+    cmd: str,
+    workdir: Path,
+    pre: Sequence[str] = (),
+    post: Sequence[str] = (),
+    force: bool = False,
+) -> tuple[Service, bool]:
     """Add (or with force, replace in place) a service. Returns it and whether
     it replaced an existing one."""
     check_name(name)
     cmd = cmd.strip()
     if not cmd:
         raise SvcError("give the command to run")
+    pre, post = tuple(c.strip() for c in pre), tuple(c.strip() for c in post)
+    if not all(pre) or not all(post):
+        raise SvcError("pre/post commands can't be empty")
     if not workdir.is_dir():
         raise SvcError(f"dir {workdir} doesn't exist")
 
@@ -69,8 +109,12 @@ def add(name: str, cmd: str, workdir: Path, force: bool = False) -> tuple[Servic
     if replaced and not force:
         raise SvcError(f"{name} already exists (use -f to replace it)")
 
-    svc = Service(name, cmd, contract_home(workdir))
-    block = f"[{name}]\ndir = {toml_str(svc.dir)}\ncmd = {toml_str(svc.cmd)}\n"
+    svc = Service(name, cmd, contract_home(workdir), pre, post)
+    fields = {"dir": svc.dir, "cmd": svc.cmd}
+    for key, cmds in (("pre", pre), ("post", post)):
+        if cmds:
+            fields[key] = cmds[0] if len(cmds) == 1 else list(cmds)
+    block = f"[{name}]\n" + "".join(f"{k} = {toml_value(v)}\n" for k, v in fields.items())
     if replaced:
         new = replace_table(text, name, block)
         if new is None:
@@ -80,8 +124,9 @@ def add(name: str, cmd: str, workdir: Path, force: bool = False) -> tuple[Servic
         new = base.rstrip("\n") + "\n\n" + block
 
     expected = {k: v for k, v in raw.items() if k != name}
-    expected[name] = {"dir": svc.dir, "cmd": svc.cmd}
+    expected[name] = fields
     _write(new, expected)
+    notify_changes(raw, expected)
     return svc, replaced
 
 
@@ -96,7 +141,9 @@ def remove(names: list[str]) -> None:
         if new is None:
             raise SvcError(f"couldn't find a [{n}] header to remove, use `svc edit`")
         text = new
-    _write(text, {k: v for k, v in raw.items() if k not in names})
+    after = {k: v for k, v in raw.items() if k not in names}
+    _write(text, after)
+    notify_changes(raw, after)
 
 
 def ensure_exists() -> Path:
@@ -134,7 +181,14 @@ def _parse(name: str, spec) -> Service:
         raise SvcError(f"{where}: `cmd` must be a non-empty string")
     if not isinstance(d, str):
         raise SvcError(f"{where}: `dir` must be a string")
-    return Service(name, cmd, d)
+    hooks = {}
+    for key in ("pre", "post"):
+        v = spec.get(key, [])
+        cmds = [v] if isinstance(v, str) else v
+        if not isinstance(cmds, list) or not all(isinstance(c, str) and c.strip() for c in cmds):
+            raise SvcError(f"{where}: `{key}` must be a command string or a list of them")
+        hooks[key] = tuple(cmds)
+    return Service(name, cmd, d, **hooks)
 
 
 def _write(text: str, expected: dict) -> None:
@@ -158,6 +212,12 @@ def contract_home(p: Path) -> str:
     except ValueError:
         return str(p)
     return "~" if rel == Path(".") else f"~/{rel}"
+
+
+def toml_value(v: str | list[str]) -> str:
+    if isinstance(v, list):
+        return "[" + ", ".join(map(toml_str, v)) + "]"
+    return toml_str(v)
 
 
 def toml_str(s: str) -> str:
