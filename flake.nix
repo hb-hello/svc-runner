@@ -15,7 +15,7 @@
           version = "0.1.0";
           pyproject = true;
           src = ./.;
-          build-system = [ pkgs.python3Packages.setuptools ];
+          build-system = [ pkgs.python3Packages.uv-build ];
           meta = {
             description = "Start/stop named commands as transient systemd user units";
             license = pkgs.lib.licenses.mit;
