@@ -6,6 +6,9 @@ all the state: every service runs as `svcrunner-<name>.service` under
 `svcrunner.slice`, logs go to the journal, and stopping a service kills its
 whole process tree. Python standard library only, needs Python 3.11+.
 
+Use it from the command line, from AI agents over [MCP](https://github.com/hb-hello/svc-runner#mcp), or from the
+[Noctalia bar plugin](https://github.com/hb-hello/svc-runner/tree/main/noctalia) in this repo.
+
 ## Config
 
 The config lives at `~/.config/svc-runner/services.toml`. Set
@@ -97,6 +100,8 @@ claude mcp add svc -- svc mcp
 
 ## Layout
 
+The Python package is in [`src/svc_runner/`](https://github.com/hb-hello/svc-runner/tree/main/src/svc_runner):
+
 ```
 src/svc_runner/
   config.py   the services TOML file: load, validate, edit it in place
@@ -110,8 +115,16 @@ src/svc_runner/
 `config` and `units` return data and raise `SvcError` instead of printing, so
 another frontend, such as a web UI, can use them the same way the CLI does.
 
+[`noctalia/`](https://github.com/hb-hello/svc-runner/tree/main/noctalia) is the Noctalia bar plugin, and
+[`scripts/sync-plugin`](https://github.com/hb-hello/svc-runner/blob/main/scripts/sync-plugin) copies it into a
+checkout of Noctalia's community plugins repo.
+
 ## Install
 
+- From PyPI: `uv tool install svc-runner` or `pipx install svc-runner`
+- With Nix: `nix profile install github:hb-hello/svc-runner`, or use
+  `packages.<system>.default` from [this flake](https://github.com/hb-hello/svc-runner/blob/main/flake.nix).
+- From a checkout: `uv tool install .` or `pipx install .`
 - From a checkout, for development, without Nix: `python -m svc_runner` from
   `src/`, or `uv tool install -e .` / `pipx install -e .`
 - From a checkout, for development, with Nix: an editable package, where
@@ -124,6 +137,3 @@ another frontend, such as a web UI, can use them the same way the CLI does.
     scripts.svc = "svc_runner.cli:main";
   })
   ```
-- With Nix: `nix profile install github:hb-hello/svc-runner`, or use
-  `packages.<system>.default` from this flake.
-- With uv or pipx: `uv tool install .` or `pipx install .`

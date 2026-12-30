@@ -8,6 +8,11 @@ license-files = ["LICENSE"]
 requires-python = ">=3.11"  # tomllib
 dependencies = []
 
+[project.urls]
+Homepage = "https://github.com/hb-hello/svc-runner"
+Repository = "https://github.com/hb-hello/svc-runner"
+Issues = "https://github.com/hb-hello/svc-runner/issues"
+
 [project.scripts]
 svc = "svc_runner.cli:main"
 
