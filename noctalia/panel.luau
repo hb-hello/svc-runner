@@ -130,7 +130,10 @@ local function logsBox(name)
   table.insert(items, ui.scroll({ height = 220, stickToBottom = true }, {
     ui.label({ text = text, fontSize = 10, color = "on_surface_variant" }),
   }))
-  return ui.column({ gap = 4, fill = "surface_container/0.5", radius = 6, padding = 8 }, items)
+  return ui.column({
+    gap = 4, fill = "surface_container/0.5", radius = 6, padding = 8,
+    border = "outline_variant/0.5", borderWidth = 1,
+  }, items)
 end
 
 local function serviceRow(s)
@@ -215,6 +218,7 @@ local function serviceRow(s)
 
   return ui.column({
     key = "svc-" .. s.name, gap = 8, fill = "surface_container/0.25", radius = 8, padding = 10,
+    border = isFailed(s) and "error/0.6" or "outline_variant", borderWidth = 1,
   }, rowItems)
 end
 
@@ -268,7 +272,10 @@ local function addForm()
     end }),
     ui.button({ text = tr("panel.add"), variant = "primary", onClick = submitForm }),
   }))
-  return ui.column({ gap = 10, fill = "surface_container/0.3", radius = 10, padding = 12 }, items)
+  return ui.column({
+    gap = 10, fill = "surface_container/0.3", radius = 10, padding = 12,
+    border = "outline_variant", borderWidth = 1,
+  }, items)
 end
 
 local function footer(anyActive)

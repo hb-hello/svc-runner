@@ -7,6 +7,8 @@ so they keep running when you close the panel or restart the shell. The same
 services can be controlled with the `svc` command and by AI agents through
 `svc mcp`.
 
+![Service Runner panel with the add-service form open](screenshots/panel.png)
+
 ## Plugin
 
 | Field | Value |

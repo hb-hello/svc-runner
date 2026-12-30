@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Copy the Noctalia plugin (noctalia/) into a community-plugins checkout as
 # svc-runner/, ready to commit and open a PR there. Files removed here are
-# removed there too.
+# removed there too, except screenshots/, which lives only in that repo.
 #
 #   scripts/sync-plugin [COMMUNITY_PLUGINS_DIR]   (default: ~/devel/noctalia)
 set -euo pipefail
@@ -19,6 +19,6 @@ if [ ! -f "$src/thumbnail.webp" ]; then
 fi
 
 mkdir -p "$dest"
-rsync -a --delete "$src/" "$dest/"
+rsync -a --delete --exclude=/screenshots/ "$src/" "$dest/"
 echo "synced $src -> $dest"
 git -C "$repo" status --short -- svc-runner
